@@ -1,0 +1,20 @@
+{
+  "//": [
+    "End-to-end tests using Playwright. Runs against a LOCAL dev stack —",
+    "you need `docker compose up -d` and `pnpm dev` running before invoking.",
+    "Not part of `pnpm test`; run with `pnpm e2e` from the project root."
+  ],
+  "name": "@shopping-app/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "install:browsers": "playwright install --with-deps chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.46.0",
+    "@types/node": "^20.14.0"
+  }
+}

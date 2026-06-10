@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"], // Browser globals: window, fetch, etc.
+    "jsx": "react-jsx", // New JSX transform — no need to import React in every file.
+    "types": ["vite/client"] // Lets TS know about import.meta.env, etc.
+  },
+  "include": ["src/**/*"]
+}

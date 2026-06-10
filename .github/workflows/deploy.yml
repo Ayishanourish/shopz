@@ -1,0 +1,226 @@
+# Deploy pipeline.
+#
+# Triggers:
+#   - PR:                  terraform plan -> comment plan on PR (no apply)
+#   - push to main:        build images + deploy to STAGING
+#   - tag v*:              build images + deploy to PROD (manual approval)
+#
+# Auth: GitHub OIDC. NO long-lived AWS keys. The IAM role's trust policy
+# (created in bootstrap/) restricts who can assume it.
+
+name: Deploy
+
+on:
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'infra/terraform/**'
+      - '.github/workflows/deploy.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# OIDC token + read repo + comment on PRs.
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+# Don't deploy twice in a row from rapid pushes.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  # ARN of the role created by bootstrap/. Replace with your account's value.
+  AWS_ROLE_ARN: arn:aws:iam::123456789012:role/github-actions-shopping-app
+  TF_VERSION: 1.9.5
+
+jobs:
+  # ===========================================================================
+  # terraform plan (PR only)
+  # ===========================================================================
+  tf_plan:
+    if: github.event_name == 'pull_request'
+    name: Plan (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [staging, prod]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - run: terraform init
+        working-directory: infra/terraform/envs/${{ matrix.env }}
+
+      - id: plan
+        run: terraform plan -no-color -input=false
+        working-directory: infra/terraform/envs/${{ matrix.env }}
+        continue-on-error: true
+
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const output = `### Terraform plan — ${{ matrix.env }} ${{ steps.plan.outcome }}\n` +
+              '<details><summary>show plan</summary>\n\n```hcl\n' +
+              `${{ steps.plan.outputs.stdout }}`.slice(0, 60000) +
+              '\n```\n</details>';
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output,
+            });
+
+  # ===========================================================================
+  # Build images (push to main, or tagged release)
+  # ===========================================================================
+  build:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    name: Build & push images
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+      env_target: ${{ steps.meta.outputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - id: meta
+        run: |
+          # Use the short git SHA as the image tag (immutable in ECR).
+          TAG=${GITHUB_SHA::12}
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # Determine target env: tag starting with v -> prod, else staging.
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "env=prod" >> "$GITHUB_OUTPUT"
+          else
+            echo "env=staging" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: pnpm install (web build needs deps)
+        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build & push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/shop-${{ steps.meta.outputs.env }}/api:${{ steps.meta.outputs.tag }}
+            ${{ steps.ecr.outputs.registry }}/shop-${{ steps.meta.outputs.env }}/api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build web (SPA static files)
+        run: pnpm --filter @shopping-app/web build
+        env:
+          VITE_API_URL: https://api${{ steps.meta.outputs.env == 'prod' && '' || '-staging' }}.example.com
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.WEB_SENTRY_DSN }}
+
+      - name: Upload web bundle to S3
+        run: |
+          aws s3 sync apps/web/dist s3://shop-${{ steps.meta.outputs.env }}-web/ --delete \
+            --cache-control "public,max-age=31536000,immutable" \
+            --exclude "index.html"
+          # index.html gets a short TTL so users discover new bundle hashes.
+          aws s3 cp apps/web/dist/index.html s3://shop-${{ steps.meta.outputs.env }}-web/index.html \
+            --cache-control "no-cache,no-store,must-revalidate" \
+            --content-type "text/html"
+
+      - name: Invalidate CloudFront
+        run: |
+          DIST_ID=$(aws cloudfront list-distributions --query "DistributionList.Items[?Aliases.Items[?contains(@, 'shop-${{ steps.meta.outputs.env }}')]] | [0].Id" --output text)
+          aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*"
+
+  # ===========================================================================
+  # Deploy to staging (auto)
+  # ===========================================================================
+  deploy_staging:
+    needs: build
+    if: needs.build.outputs.env_target == 'staging'
+    name: Deploy staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update ECS task definition image + force deployment
+        run: |
+          set -e
+          CLUSTER=shop-staging
+          SERVICE=shop-staging-api
+          IMAGE=$(aws ecr describe-repositories --repository-name shop-staging/api --query 'repositories[0].repositoryUri' --output text):${{ needs.build.outputs.image_tag }}
+
+          # Pull current task def, swap the image, register a new revision, update the service.
+          TD=$(aws ecs describe-task-definition --task-definition $SERVICE --query 'taskDefinition' --output json)
+          NEW=$(echo "$TD" | jq --arg IMG "$IMAGE" '
+            .containerDefinitions[0].image = $IMG
+            | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)
+          ')
+          NEW_ARN=$(aws ecs register-task-definition --cli-input-json "$NEW" --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster $CLUSTER --service $SERVICE --task-definition "$NEW_ARN"
+          aws ecs wait services-stable --cluster $CLUSTER --services $SERVICE
+
+  # ===========================================================================
+  # Deploy to prod (tag + manual approval)
+  # ===========================================================================
+  deploy_prod:
+    needs: build
+    if: needs.build.outputs.env_target == 'prod'
+    name: Deploy prod
+    # GitHub Environments — approval is configured in repo settings.
+    environment:
+      name: production
+      url: https://app.example.com
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update ECS task definition image + force deployment
+        run: |
+          set -e
+          CLUSTER=shop-prod
+          SERVICE=shop-prod-api
+          IMAGE=$(aws ecr describe-repositories --repository-name shop-prod/api --query 'repositories[0].repositoryUri' --output text):${{ needs.build.outputs.image_tag }}
+
+          TD=$(aws ecs describe-task-definition --task-definition $SERVICE --query 'taskDefinition' --output json)
+          NEW=$(echo "$TD" | jq --arg IMG "$IMAGE" '
+            .containerDefinitions[0].image = $IMG
+            | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)
+          ')
+          NEW_ARN=$(aws ecs register-task-definition --cli-input-json "$NEW" --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster $CLUSTER --service $SERVICE --task-definition "$NEW_ARN"
+          aws ecs wait services-stable --cluster $CLUSTER --services $SERVICE

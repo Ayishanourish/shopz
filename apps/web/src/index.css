@@ -1,0 +1,10 @@
+/*
+ * Tailwind's three layers, in order:
+ *   - base:       resets + element defaults (h1, button, etc.)
+ *   - components: reusable component classes (we'll add as needed)
+ *   - utilities:  the famous `mt-4`, `text-center`, etc.
+ * Order matters: utilities must come last so they win specificity ties.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

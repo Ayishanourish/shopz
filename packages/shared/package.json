@@ -1,0 +1,23 @@
+{
+  "//": [
+    "Shared library imported by both apps/api and apps/web.",
+    "Lives inside the monorepo, never published. The '@shopping-app/' scope is",
+    "just a naming convention — it makes imports unambiguous.",
+    "Apps depend on this with 'workspace:*' which tells pnpm to symlink to local source."
+  ],
+  "name": "@shopping-app/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^3.23.8"
+  }
+}

@@ -1,0 +1,8 @@
+# Don't ship local artifacts to the build context — slow and leaks secrets.
+node_modules
+dist
+.env
+.env.*
+coverage
+*.log
+.DS_Store

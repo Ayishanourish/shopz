@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+# These are non-secret values. Real secrets go in Secrets Manager.
+
+route53_zone_id = "Z000000000000000000000"
+web_host        = "staging.example.com"
+api_host        = "api-staging.example.com"

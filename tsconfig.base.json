@@ -1,0 +1,33 @@
+{
+  "//": "Shared TypeScript compiler options. Each app/package extends this file and overrides what it needs (e.g. 'jsx' for the web app, 'module' for ESM output).",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+
+    // === Strictness ===
+    // 'strict' turns on every strict-family flag. Catches null/undefined bugs,
+    // implicit any, etc., at compile time instead of in production.
+    "strict": true,
+    "noUncheckedIndexedAccess": true, // arr[0] is T | undefined, not T
+    "noImplicitOverride": true, // must write `override` keyword on subclass methods
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+
+    // === Interop ===
+    // Allows `import x from "cjs-module"` even when the module uses module.exports.
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true, // ensures each file can be transpiled standalone (Vite/esbuild require this)
+
+    // === Output ===
+    // We let bundlers (Vite for web, tsx/tsup for api) emit JS. tsc is only used
+    // for type checking, hence "noEmit". This gives a much faster dev loop.
+    "noEmit": true,
+    "skipLibCheck": true,
+    "incremental": true
+  },
+  "exclude": ["node_modules", "dist", "build", ".turbo"]
+}

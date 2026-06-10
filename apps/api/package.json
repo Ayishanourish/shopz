@@ -1,0 +1,64 @@
+{
+  "//": [
+    "API server. Runs Fastify, talks to Postgres via Prisma and Redis via ioredis.",
+    "We use 'tsx' for dev (fast TypeScript runner with watch mode) and 'tsup' for",
+    "production builds (single bundled JS file -> smaller Docker image, faster cold start)."
+  ],
+  "name": "@shopping-app/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:reset": "prisma migrate reset --force",
+    "db:seed": "tsx prisma/seed.ts",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@shopping-app/shared": "workspace:*",
+    "fastify": "^4.28.1",
+    "@fastify/helmet": "^11.1.1",
+    "@fastify/cors": "^9.0.1",
+    "@fastify/cookie": "^9.3.1",
+    "@fastify/rate-limit": "^9.1.0",
+    "@fastify/sensible": "^5.6.0",
+    "@aws-sdk/client-s3": "^3.620.0",
+    "@aws-sdk/s3-request-presigner": "^3.620.0",
+    "@prisma/client": "^5.16.0",
+    "ioredis": "^5.4.1",
+    "bcrypt": "^5.1.1",
+    "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^6.9.14",
+    "stripe": "^16.2.0",
+    "@sentry/node": "^8.20.0",
+    "prom-client": "^15.1.3",
+    "pino": "^9.2.0",
+    "pino-pretty": "^11.2.1",
+    "zod": "^3.23.8",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "^5.0.2",
+    "@types/jsonwebtoken": "^9.0.6",
+    "@types/nodemailer": "^6.4.15",
+    "@types/node": "^20.14.0",
+    "prisma": "^5.16.0",
+    "tsx": "^4.16.0",
+    "tsup": "^8.1.0",
+    "typescript": "^5.5.2",
+    "vitest": "^1.6.0",
+    "supertest": "^7.0.0",
+    "@types/supertest": "^6.0.2"
+  },
+  "prisma": {
+    "//": "Tells `prisma migrate reset` and `prisma db seed` how to run our seed script.",
+    "seed": "tsx prisma/seed.ts"
+  }
+}

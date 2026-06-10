@@ -1,0 +1,21 @@
+# pnpm workspaces let multiple packages live in one repo and share dependencies.
+# Each path here is a "workspace package". pnpm will install deps once at the
+# repo root and symlink them into each package's node_modules — far faster and
+# smaller on disk than npm/yarn classic.
+packages:
+  - 'apps/*' # Runnable applications (api server, web client)
+  - 'packages/*' # Shared libraries imported by apps (types, schemas, utils)
+  - 'e2e' # Playwright end-to-end tests (only test code, no shipped artifacts)
+
+# pnpm blocks postinstall scripts by default to prevent supply-chain attacks.
+# The packages listed here are explicitly allowed to run their build scripts.
+# Only add packages whose build steps you actually need:
+#   - esbuild: downloads the platform-specific binary used by Vite + tsx + tsup.
+#              Without this the build silently fails at runtime ("Cannot find module").
+allowBuilds:
+  esbuild: true # builds the platform-specific binary used by Vite/tsx/tsup
+  bcrypt: true # native module — postinstall compiles for the host platform
+  '@prisma/client': true # generates the typed query client into node_modules
+  '@prisma/engines': true # downloads platform-specific query engine binary
+  prisma: true # CLI uses the engines too
+  unrs-resolver: true # Rust binary used by eslint-import-resolver-typescript

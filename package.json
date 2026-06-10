@@ -1,0 +1,50 @@
+{
+  "//": [
+    "Root package.json for the monorepo. It is 'private' because the repo itself",
+    "is never published to npm — only its individual workspace packages might be.",
+    "The 'scripts' here delegate to workspace packages using pnpm's --filter flag,",
+    "so you can run `pnpm dev` at the root and it fans out to apps/api + apps/web."
+  ],
+  "name": "shopping-app",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.0.7",
+  "engines": {
+    "node": ">=20.11.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "lint": "eslint . --ext .ts,.tsx --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r typecheck",
+    "db:migrate": "pnpm --filter @shopping-app/api db:migrate",
+    "db:seed": "pnpm --filter @shopping-app/api db:seed",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@typescript-eslint/eslint-plugin": "^7.13.0",
+    "@typescript-eslint/parser": "^7.13.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "eslint-import-resolver-typescript": "^4.4.5",
+    "eslint-plugin-import": "^2.29.1",
+    "husky": "^9.0.11",
+    "lint-staged": "^15.2.7",
+    "prettier": "^3.3.2",
+    "typescript": "^5.5.2"
+  },
+  "lint-staged": {
+    "*.{ts,tsx}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ]
+  }
+}

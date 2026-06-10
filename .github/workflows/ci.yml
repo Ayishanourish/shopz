@@ -1,0 +1,163 @@
+# CI runs on every PR + every push to main. Goal: catch breakage before merge.
+#
+# Jobs run in parallel where possible:
+#   - lint     : eslint + prettier
+#   - typecheck: tsc --noEmit on every workspace
+#   - test     : vitest + supertest with ephemeral postgres + redis
+#   - build    : ensures both apps build clean
+#   - docker   : multi-arch image builds + Trivy vulnerability scan
+#
+# Why so many checks? Each catches a different class of bug, and they're cheap.
+# A 5-minute CI run beats a 5am page from prod.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Cancel older runs on the same ref — saves CI minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+
+  audit:
+    name: pnpm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      # `--audit-level high` fails the build on HIGH or CRITICAL CVEs only.
+      # MODERATE/LOW issues still surface in the log without blocking.
+      - run: pnpm audit --audit-level high
+        # Allow temporary advisories to be flagged for review without breaking
+        # main while a fix is being prepared.
+        continue-on-error: false
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+  test:
+    runs-on: ubuntu-latest
+    # Spin up real Postgres + Redis as service containers. Far better than mocks —
+    # we test against the same DB engine that runs in prod, including its quirks.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: shop
+          POSTGRES_PASSWORD: shop
+          POSTGRES_DB: shop_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U shop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://shop:shop@localhost:5432/shop_test
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: rtdfghbnbgsuk616587xnstdgh,mnxnuiwywhuiey6265678uyhdnxjvcbjhbcjdh
+      STRIPE_SECRET_KEY: sk_test_dummy
+      STRIPE_WEBHOOK_SECRET: whsec_dummy
+      S3_BUCKET: test
+      S3_ACCESS_KEY_ID: test
+      S3_SECRET_ACCESS_KEY: test
+      SMTP_HOST: localhost
+      SMTP_PORT: 1025
+      EMAIL_FROM: test@example.com
+      CORS_ORIGINS: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [lint, typecheck, test, build, audit]
+    permissions:
+      contents: read
+      security-events: write # Required to upload Trivy SARIF results.
+    strategy:
+      matrix:
+        app: [api, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: false # We push from the deploy workflow, not CI.
+          load: true
+          tags: shopping-app-${{ matrix.app }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: shopping-app-${{ matrix.app }}:ci
+          format: 'sarif'
+          output: 'trivy-${{ matrix.app }}.sarif'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1' # Fail the build on critical/high CVEs.
+      - name: Upload Trivy results
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.app }}.sarif

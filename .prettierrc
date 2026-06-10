@@ -1,0 +1,10 @@
+{
+  "//": "Prettier auto-formats code on save / pre-commit. One source of truth — no debates over style in code review.",
+  "semi": true,
+  "singleQuote": true,
+  "trailingComma": "all",
+  "printWidth": 100,
+  "tabWidth": 2,
+  "arrowParens": "always",
+  "endOfLine": "lf"
+}

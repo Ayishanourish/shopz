@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Husky runs this script before every `git commit`.
+# lint-staged only lints files that are staged — fast, even on a big repo.
+# If anything fails, the commit is aborted, so broken code never lands.
+pnpm exec lint-staged

@@ -1,0 +1,289 @@
+// Prisma schema. This single file is the source of truth for our database.
+// Workflow:
+//   1. Edit this file.
+//   2. Run `pnpm db:migrate:dev --name <description>` -> Prisma diffs the schema
+//      against the DB, writes a SQL migration to prisma/migrations/, applies it,
+//      and regenerates the typed client.
+//   3. Commit the migration SQL alongside the schema change.
+//   4. In CI / prod we run `prisma migrate deploy` (read-only — applies pending,
+//      never generates).
+//
+// Conventions used below:
+//   - IDs are CUIDs (cuid()). URL-safe, sortable, no DB extension required.
+//   - Money is integer minor units (cents) + ISO-4217 currency code.
+//   - createdAt/updatedAt on every mutable table.
+//   - Indexes on every foreign key + every column we filter/search by.
+//   - Enums for fields with a fixed set of values (status, role, etc.).
+
+generator client {
+  // Generates the typed JS/TS client into node_modules/.prisma/client.
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Reads from DATABASE_URL env var. Same connection string as the runtime app.
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USERS & AUTH
+// ============================================================================
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+}
+
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  // bcrypt hash. NEVER stores raw passwords. Rotated when the user resets.
+  passwordHash   String
+  name           String
+  role           UserRole  @default(CUSTOMER)
+  // Null until the user clicks the verify-email link. Unverified users have limited access.
+  emailVerifiedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Reverse relations — defined here, FK lives on the other table.
+  addresses Address[]
+  orders    Order[]
+  cart      Cart?
+  auditLogs AuditLog[] @relation("AuditActor")
+
+  @@index([email])
+}
+
+// Shipping/billing addresses. We DON'T snapshot the address into the order;
+// see Order.shippingAddressJson — orders capture a frozen copy at checkout time
+// so editing this address later doesn't rewrite history.
+model Address {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // We keep the address simple — one block of fields covers most countries.
+  // For tax/shipping rules we'd add `country` validation in the app layer.
+  line1      String
+  line2      String?
+  city       String
+  region     String   // state / province
+  postalCode String
+  country    String   // ISO-3166 alpha-2, e.g. "US"
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ============================================================================
+// CATALOG
+// ============================================================================
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String     @unique
+  // URL-safe slug, e.g. "home-and-kitchen". Indexed for /categories/:slug lookups.
+  slug        String     @unique
+  description String?
+  // Optional self-relation lets us nest categories (e.g. Electronics > Headphones).
+  // Nullable parentId means top-level. We don't enforce depth in the DB.
+  parentId    String?
+  parent      Category?  @relation("CategoryToChildren", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[] @relation("CategoryToChildren")
+  products    Product[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([slug])
+  @@index([parentId])
+}
+
+model Product {
+  id           String         @id @default(cuid())
+  name         String
+  slug         String         @unique
+  description  String         @db.Text
+  // Money: integer cents + currency. Same pattern everywhere.
+  priceCents   Int
+  currency     String         @default("USD")
+  // Stock is decremented inside a transaction at order creation. Goes negative? Bug.
+  stock        Int            @default(0)
+  // Soft-delete via `isActive=false` keeps order history valid (foreign keys).
+  isActive     Boolean        @default(true)
+  categoryId   String
+  category     Category       @relation(fields: [categoryId], references: [id])
+  images       ProductImage[]
+  cartItems    CartItem[]
+  orderItems   OrderItem[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([categoryId])
+  @@index([slug])
+  @@index([isActive, createdAt])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  // Stored as a URL — points at S3/CloudFront in prod, MinIO locally.
+  url       String
+  altText   String   @default("")
+  // 0 = primary image; higher numbers = secondary. UI sorts ASC.
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([productId, position])
+}
+
+// ============================================================================
+// CART
+// ============================================================================
+
+// Each user has at most one active Cart. Guests get a Cart keyed by a cookie
+// token; on login we merge the guest cart into the user's cart.
+model Cart {
+  id         String     @id @default(cuid())
+  // Either userId OR guestToken is set (we enforce this in app code, not DB).
+  userId     String?    @unique
+  user       User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guestToken String?    @unique
+  items      CartItem[]
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@index([guestToken])
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // A cart can't have the same product twice — we increment quantity instead.
+  @@unique([cartId, productId])
+  @@index([productId])
+}
+
+// ============================================================================
+// ORDERS & PAYMENTS
+// ============================================================================
+
+enum OrderStatus {
+  PENDING       // Stripe session created, awaiting payment
+  PAID          // checkout.session.completed received
+  FULFILLED     // shipped / delivered (manual admin action for this demo)
+  CANCELLED     // user or admin cancelled before payment, or auto-expired
+  REFUNDED      // post-payment refund (admin action via Stripe API)
+}
+
+model Order {
+  id                    String      @id @default(cuid())
+  userId                String
+  user                  User        @relation(fields: [userId], references: [id])
+  status                OrderStatus @default(PENDING)
+  // Sum of all OrderItem subtotals. Stored to avoid recomputing for list views.
+  totalCents            Int
+  currency              String      @default("USD")
+  // Snapshot of shipping address at time of purchase. JSON, not relation —
+  // editing the user's Address later must NOT change the historical order.
+  shippingAddressJson   Json
+  items                 OrderItem[]
+  payment               Payment?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+model OrderItem {
+  id                   String   @id @default(cuid())
+  orderId              String
+  order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  // We DO keep the FK to Product so we can render images/links, but we ALSO
+  // snapshot the name + price. If the product is renamed or repriced, history is preserved.
+  productId            String
+  product              Product  @relation(fields: [productId], references: [id])
+  productNameSnapshot  String
+  priceCentsSnapshot   Int
+  quantity             Int
+  createdAt            DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model Payment {
+  id                       String   @id @default(cuid())
+  orderId                  String   @unique
+  order                    Order    @relation(fields: [orderId], references: [id])
+  // 'stripe' for now. Multi-provider would index on (provider, providerSessionId).
+  provider                 String   @default("stripe")
+  providerSessionId        String   @unique
+  // Set by webhook once the PaymentIntent is created server-side by Stripe.
+  providerPaymentIntentId  String?  @unique
+  // Free-text status as reported by the provider. Mapped to OrderStatus in app code.
+  status                   String
+  amountCents              Int
+  currency                 String
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@index([providerSessionId])
+}
+
+// ============================================================================
+// CROSS-CUTTING: idempotency, audit
+// ============================================================================
+
+// Stripe (and most providers) deliver webhooks at-least-once. We store every
+// inbound event keyed on (provider, eventId) and INSERT before processing.
+// A duplicate delivery hits the unique constraint and we no-op safely.
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  eventId     String
+  type        String
+  // Raw payload kept for debugging and possible replay. Don't query this directly.
+  payload     Json
+  // Set once we've successfully handled the event. Lets us retry failures.
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([provider, eventId])
+  @@index([processedAt])
+}
+
+// AuditLog captures who-did-what for sensitive operations. Used for forensics,
+// support investigations, and "show me everyone who edited this product" queries.
+model AuditLog {
+  id           String   @id @default(cuid())
+  // null if the system performed the action (cron, webhook, signup before user existed).
+  actorUserId  String?
+  actor        User?    @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  // e.g. "PRODUCT_UPDATED", "ORDER_REFUNDED", "USER_LOGIN".
+  action       String
+  // The entity touched, e.g. "Product", "Order".
+  entity       String
+  entityId     String
+  // Snapshots — null when not relevant (e.g. login).
+  before       Json?
+  after        Json?
+  ip           String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+}

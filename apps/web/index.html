@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- These tags are overridden per-route later via react-helmet or similar -->
+    <title>Shopping App</title>
+    <meta name="description" content="Shop online — production-ready demo store." />
+  </head>
+  <body class="bg-white text-gray-900 antialiased">
+    <!-- React mounts into this div. Keep it empty so server-rendered errors stay visible. -->
+    <div id="root"></div>
+    <!--
+      Vite injects the right module entry here based on env. The script is type=module
+      so the browser uses native ESM and we don't need a runtime polyfill loader.
+    -->
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

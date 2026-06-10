@@ -1,0 +1,14 @@
+# EditorConfig (https://editorconfig.org) makes most editors agree on
+# basic formatting (indentation, line endings) without per-editor settings.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf            # Unix-style line endings — avoids "everything changed" diffs on Windows
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false   # Markdown uses two trailing spaces for line breaks
