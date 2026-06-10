@@ -4,7 +4,7 @@
 # In AWS, this image runs behind CloudFront, so nginx is just origin.
 
 # ---------- Stage 1: build ----------
-FROM node:20-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 RUN corepack enable
 
