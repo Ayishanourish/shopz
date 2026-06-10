@@ -19,7 +19,7 @@ COPY . .
 RUN pnpm --filter @shopping-app/web build
 
 # ---------- Stage 2: runtime ----------
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 
 # Replace default nginx config with our SPA-aware one (see file below).
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
