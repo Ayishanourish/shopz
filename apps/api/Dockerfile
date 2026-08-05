@@ -5,7 +5,7 @@
 # Final image is ~150MB instead of ~1GB. Faster pulls, smaller attack surface.
 
 # ---------- Stage 1: deps ----------
-FROM node:20-alpine AS deps
+FROM node:25-alpine AS deps
 WORKDIR /app
 
 # Enable Corepack so the pinned pnpm version (from package.json) is used.
@@ -21,7 +21,7 @@ COPY packages/shared/package.json ./packages/shared/
 RUN pnpm install --frozen-lockfile
 
 # ---------- Stage 2: build ----------
-FROM node:20-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 RUN corepack enable
 
